@@ -12,8 +12,13 @@ type RouteState =
   | { view: 'dashboard'; modal?: 'create' | 'join' | null }
   | { view: 'room'; roomId: string; inviteCode?: string };
 
+const BASE_PREFIX = (import.meta.env.BASE_URL || '/').replace(/\/$/, '');
+
 function parseLocation(): RouteState {
-  const path = window.location.pathname;
+  let path = window.location.pathname;
+  if (BASE_PREFIX && path.startsWith(BASE_PREFIX)) {
+    path = path.slice(BASE_PREFIX.length) || '/';
+  }
   const params = new URLSearchParams(window.location.search);
   const roomMatch = path.match(/^\/room\/([a-zA-Z0-9_-]+)\/?$/);
   if (roomMatch) {
@@ -38,11 +43,12 @@ function WatchTogetherRouter() {
 
   const navigate = useCallback((next: RouteState) => {
     setRoute(next);
-    let url = '/';
-    if (next.view === 'dashboard') url = '/dashboard';
+    let subUrl = '/';
+    if (next.view === 'dashboard') subUrl = '/dashboard';
     if (next.view === 'room') {
-      url = `/room/${next.roomId}${next.inviteCode ? `?invite=${encodeURIComponent(next.inviteCode)}` : ''}`;
+      subUrl = `/room/${next.roomId}${next.inviteCode ? `?invite=${encodeURIComponent(next.inviteCode)}` : ''}`;
     }
+    const url = `${BASE_PREFIX}${subUrl}`;
     if (window.location.pathname + window.location.search !== url) {
       window.history.pushState({}, '', url);
     }

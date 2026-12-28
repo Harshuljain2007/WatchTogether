@@ -1,9 +1,11 @@
 import { CatalogVideo } from '../types/watchtogether';
 
-export const HERO_CINEMA_IMAGE = '/src/assets/images/hero_cinema_night_1798441272875.jpg';
-export const SOCIAL_LOUNGE_IMAGE = '/src/assets/images/social_sync_lounge_1798441274107.jpg';
-export const STILL_HORIZON_IMAGE = '/src/assets/images/cinema_still_horizon_1798441503246.jpg';
-export const STILL_NIGHTFALL_IMAGE = '/src/assets/images/cinema_still_nightfall_1798441273664.jpg';
+const BASE = (import.meta.env.BASE_URL || '/').replace(/\/$/, '');
+
+export const HERO_CINEMA_IMAGE = `${BASE}/src/assets/images/hero_cinema_night_1798441272875.jpg`;
+export const SOCIAL_LOUNGE_IMAGE = `${BASE}/src/assets/images/social_sync_lounge_1798441274107.jpg`;
+export const STILL_HORIZON_IMAGE = `${BASE}/src/assets/images/cinema_still_horizon_1798441503246.jpg`;
+export const STILL_NIGHTFALL_IMAGE = `${BASE}/src/assets/images/cinema_still_nightfall_1798441273664.jpg`;
 
 /**
  * Curated legally-hosted open-source cinema streams (Blender Foundation / CC BY)
