@@ -291,10 +291,10 @@ service cloud.firestore {
           && uid == request.auth.uid
           && incoming().joinedAt == request.time
           && incoming().updatedAt == request.time
-          && exists(roomPath(roomId))
-          && get(roomPath(roomId)).data.roomStatus == 'active'
+          && existsAfter(roomPath(roomId))
+          && getAfter(roomPath(roomId)).data.roomStatus == 'active'
           && (
-            (incoming().role == 'host' && get(roomPath(roomId)).data.hostId == request.auth.uid)
+            (incoming().role == 'host' && getAfter(roomPath(roomId)).data.hostId == request.auth.uid)
             || incoming().role == 'participant'
           );
         allow update: if isVerified() && isValidId(roomId) && isValidId(uid)
