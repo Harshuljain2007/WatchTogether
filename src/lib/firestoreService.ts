@@ -14,6 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { apiUrl } from './config';
 import {
   ChatMessage,
   Friendship,
@@ -258,30 +259,44 @@ export async function createWatchRoom(
   }
 
   // Register authoritative room state + hashed password on Express/Socket.IO server
-  const res = await fetch('/api/rooms/register', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({
-      roomId,
-      roomName,
-      inviteCode,
-      password: options.password?.trim() || undefined,
-      maxParticipants,
-      allowParticipantControls: roomData.allowParticipantControls,
-      allowChat: roomData.allowChat,
-      allowCamera: roomData.allowCamera,
-      allowMic: roomData.allowMic,
-      videoId: chosenVideo.id,
-      videoTitle: chosenVideo.title,
-      videoUrl: chosenVideo.videoUrl,
-    }),
-  });
-  if (!res.ok) {
-    const errJson = await res.json().catch(() => ({}));
-    throw new Error(errJson.error || 'Room created, but failed to initialize real-time sync server.');
+  try {
+    const res = await fetch(apiUrl('/api/rooms/register'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        roomId,
+        roomName,
+        inviteCode,
+        password: options.password?.trim() || undefined,
+        maxParticipants,
+        allowParticipantControls: roomData.allowParticipantControls,
+        allowChat: roomData.allowChat,
+        allowCamera: roomData.allowCamera,
+        allowMic: roomData.allowMic,
+        videoId: chosenVideo.id,
+        videoTitle: chosenVideo.title,
+        videoUrl: chosenVideo.videoUrl,
+      }),
+    });
+    if (!res.ok) {
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || `Sync server rejected request (HTTP ${res.status}).`);
+      }
+      // Static-only host (e.g. GitHub Pages returns HTML 404/405 for /api/*)
+      console.warn(
+        `Sync server endpoint /api/rooms/register returned HTTP ${res.status} (${contentType}). Entering room without server registration.`
+      );
+    }
+  } catch (err) {
+    if (err instanceof Error && /rejected|Invalid|Authentication|host/i.test(err.message)) {
+      throw err;
+    }
+    console.warn('Could not reach real-time sync server during room creation:', err);
   }
 
   return roomData;

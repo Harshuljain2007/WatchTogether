@@ -13,6 +13,7 @@ import {
   Power,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { apiUrl, BACKEND_URL } from '../lib/config';
 import {
   fetchFriendships,
   fetchRoomMessages,
@@ -100,9 +101,9 @@ export function WatchRoomPage({ roomId, onLeave }: WatchRoomPageProps) {
   const [socketInstance, setSocketInstance] = useState<Socket | null>(null);
 
   useEffect(() => {
-    fetch('/api/health')
-      .then((r) => r.json())
-      .then((d) => setLivekitConfigured(Boolean(d.livekitConfigured)))
+    fetch(apiUrl('/api/health'))
+      .then((r) => (r.headers.get('content-type')?.includes('application/json') ? r.json() : null))
+      .then((d) => setLivekitConfigured(Boolean(d?.livekitConfigured)))
       .catch(() => {});
   }, []);
 
@@ -120,11 +121,36 @@ export function WatchRoomPage({ roomId, onLeave }: WatchRoomPageProps) {
         socketRef.current.disconnect();
       }
 
-      const socket = io({
+      let resolved = false;
+      const fallbackTimer = window.setTimeout(async () => {
+        if (resolved) return;
+        resolved = true;
+        setSyncStatus('reconnecting');
+        setRole(roomDoc.hostId === profile.uid ? 'host' : 'participant');
+        setPlayback({
+          videoId: roomDoc.currentVideoId || CURATED_VIDEOS[0].id,
+          videoTitle: roomDoc.currentVideoTitle || CURATED_VIDEOS[0].title,
+          videoUrl: roomDoc.currentVideoUrl || CURATED_VIDEOS[0].videoUrl,
+          isPlaying: false,
+          currentTime: 0,
+          playbackRate: 1,
+          updatedAt: Date.now(),
+          updatedBy: roomDoc.hostId,
+          version: 1,
+        });
+        setError(
+          'Live sync server is currently unreachable. Video playback and saved chat history still work here—open on the AI Studio or Node.js server URL for real-time synced playback and WebRTC calls.'
+        );
+        const history = await fetchRoomMessages(roomDoc.roomId).catch(() => []);
+        setMessages(history);
+        setLoading(false);
+      }, 4500);
+
+      const socket = io(BACKEND_URL || undefined, {
         auth: { token },
         transports: ['websocket', 'polling'],
         reconnection: true,
-        reconnectionAttempts: 10,
+        reconnectionAttempts: 5,
       });
       socketRef.current = socket;
       setSocketInstance(socket);
@@ -173,6 +199,8 @@ export function WatchRoomPage({ roomId, onLeave }: WatchRoomPageProps) {
             };
           }) => {
             if (!res?.ok) {
+              resolved = true;
+              window.clearTimeout(fallbackTimer);
               if (res?.requiresPassword) {
                 setNeedsPassword(true);
                 setPasswordError(password ? 'Incorrect room password. Please try again.' : '');
@@ -184,6 +212,9 @@ export function WatchRoomPage({ roomId, onLeave }: WatchRoomPageProps) {
               return;
             }
 
+            resolved = true;
+            window.clearTimeout(fallbackTimer);
+            setError(null);
             setNeedsPassword(false);
             setPasswordError('');
             if (typeof res.serverTime === 'number') {

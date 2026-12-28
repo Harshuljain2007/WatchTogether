@@ -42,6 +42,7 @@ async function verifyFirebaseToken(token: string): Promise<VerifiedUser | null> 
     const { payload } = await jwtVerify(token, firebaseJWKS, {
       issuer: `https://securetoken.google.com/${firebaseProjectId}`,
       audience: firebaseProjectId,
+      clockTolerance: 60,
     });
     const uid = typeof payload.sub === 'string' ? payload.sub : '';
     if (!uid || uid.length > 128) return null;
@@ -52,7 +53,8 @@ async function verifyFirebaseToken(token: string): Promise<VerifiedUser | null> 
       picture: typeof payload.picture === 'string' ? payload.picture.slice(0, 500) : '',
       emailVerified: payload.email_verified === true,
     };
-  } catch {
+  } catch (err) {
+    console.warn('Firebase token verification failed:', err instanceof Error ? err.message : 'unknown');
     return null;
   }
 }
@@ -317,6 +319,18 @@ app.use(express.json({ limit: '64kb' }));
 app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  const origin = req.headers.origin;
+  if (origin && isOriginAllowed(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+    res.setHeader('Vary', 'Origin');
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
   next();
 });
 
@@ -560,11 +574,20 @@ if (process.env.APP_URL) {
     // ignore malformed env
   }
 }
+if (process.env.CORS_ORIGINS) {
+  for (const item of process.env.CORS_ORIGINS.split(',')) {
+    const trimmed = item.trim();
+    if (trimmed) allowedOrigins.add(trimmed);
+  }
+}
+
+const isOriginAllowed = (origin?: string) =>
+  !origin || allowedOrigins.has(origin) || origin.endsWith('.run.app');
 
 const io = new SocketIOServer(server, {
   cors: {
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.has(origin) || origin.endsWith('.run.app')) {
+      if (isOriginAllowed(origin)) {
         callback(null, true);
       } else {
         callback(new Error('Origin not allowed'));

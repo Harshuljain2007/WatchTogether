@@ -32,8 +32,9 @@ jobs:
       - name: Build production frontend
         env:
           VITE_BASE_PATH: /WatchTogether/
+          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL }}
         run: |
-          npm run build
+          npx vite build
           cp dist/index.html dist/404.html
 
       - name: Upload Pages artifact
