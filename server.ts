@@ -231,8 +231,8 @@ const registerRoomSchema = z.object({
   allowChat: z.boolean().default(true),
   allowCamera: z.boolean().default(true),
   allowMic: z.boolean().default(true),
-  videoId: z.string().max(64).default('tears-of-steel'),
-  videoTitle: z.string().max(120).default('Tears of Steel'),
+  videoId: z.string().max(64).default('sintel'),
+  videoTitle: z.string().max(120).default('Sintel (HD Trailer)'),
   videoUrl: z.string().max(500).refine(isSafeVideoUrl, 'Invalid video URL'),
 });
 
@@ -673,8 +673,8 @@ io.on('connection', (rawSocket) => {
         unlockedUids: new Set([roomMeta.hostId]),
         participants: new Map(),
         playback: {
-          videoId: roomMeta.currentVideoId || 'tears-of-steel',
-          videoTitle: roomMeta.currentVideoTitle || 'Tears of Steel',
+          videoId: roomMeta.currentVideoId || 'sintel',
+          videoTitle: roomMeta.currentVideoTitle || 'Sintel (HD Trailer)',
           videoUrl: roomMeta.currentVideoUrl || '',
           isLocalFile: false,
           isPlaying: false,

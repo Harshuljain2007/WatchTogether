@@ -34,6 +34,7 @@ interface VideoCallBarProps {
 interface RemoteStreamEntry {
   socketId: string;
   stream: MediaStream;
+  version: number;
 }
 
 const ICE_SERVERS: RTCIceServer[] = [
@@ -51,33 +52,90 @@ if (import.meta.env.VITE_TURN_URL) {
 
 function StreamTile({
   stream,
+  streamVersion,
   name,
   avatarUrl,
   isLocal,
+  mirror = false,
   micOn,
   camOn,
   mutedOutput,
   isSpeaking,
 }: {
   stream: MediaStream | null;
+  streamVersion?: number;
   name: string;
   avatarUrl?: string;
   isLocal?: boolean;
+  mirror?: boolean;
   micOn?: boolean;
   camOn?: boolean;
   mutedOutput?: boolean;
   isSpeaking?: boolean;
 }) {
   const videoElRef = useRef<HTMLVideoElement>(null);
+  const [hasLiveVideo, setHasLiveVideo] = useState(false);
 
   useEffect(() => {
     const el = videoElRef.current;
-    if (el && stream) {
-      el.srcObject = stream;
+    if (!stream) {
+      setHasLiveVideo(false);
+      return;
     }
-  }, [stream, camOn]);
 
-  const hasVideo = Boolean(stream && camOn && stream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled));
+    const evaluateVideo = () => {
+      const tracks = stream.getVideoTracks();
+      const live = tracks.some((t) => t.readyState === 'live' && t.enabled && !t.muted);
+      setHasLiveVideo(live || (tracks.some((t) => t.readyState === 'live' && t.enabled) && Boolean(camOn)));
+    };
+
+    if (el) {
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
+      el.play().catch(() => {});
+    }
+
+    evaluateVideo();
+
+    const listeners: Array<() => void> = [];
+    const bindTrack = (t: MediaStreamTrack) => {
+      const onChange = () => evaluateVideo();
+      t.addEventListener('mute', onChange);
+      t.addEventListener('unmute', onChange);
+      t.addEventListener('ended', onChange);
+      listeners.push(() => {
+        t.removeEventListener('mute', onChange);
+        t.removeEventListener('unmute', onChange);
+        t.removeEventListener('ended', onChange);
+      });
+    };
+
+    stream.getVideoTracks().forEach(bindTrack);
+
+    const onAddTrack = (e: MediaStreamTrackEvent) => {
+      if (e.track.kind === 'video') {
+        bindTrack(e.track);
+        if (el) {
+          el.srcObject = stream;
+          el.play().catch(() => {});
+        }
+        evaluateVideo();
+      }
+    };
+    const onRemoveTrack = () => evaluateVideo();
+
+    stream.addEventListener('addtrack', onAddTrack);
+    stream.addEventListener('removetrack', onRemoveTrack);
+
+    return () => {
+      stream.removeEventListener('addtrack', onAddTrack);
+      stream.removeEventListener('removetrack', onRemoveTrack);
+      listeners.forEach((off) => off());
+    };
+  }, [stream, streamVersion, camOn]);
+
+  const showVideo = Boolean(stream && camOn && hasLiveVideo);
 
   return (
     <div
@@ -91,12 +149,15 @@ function StreamTile({
           autoPlay
           playsInline
           muted={isLocal || mutedOutput}
-          className={`w-full h-full object-cover ${isLocal ? 'scale-x-[-1]' : ''} ${
-            hasVideo ? 'opacity-100' : 'opacity-0'
+          onLoadedMetadata={(e) => {
+            e.currentTarget.play().catch(() => {});
+          }}
+          className={`w-full h-full object-cover ${mirror ? 'scale-x-[-1]' : ''} ${
+            showVideo ? 'opacity-100' : 'opacity-0'
           }`}
         />
       )}
-      {!hasVideo && (
+      {!showVideo && (
         <div className="absolute inset-0 flex items-center justify-center bg-[#14141b]">
           <Avatar name={name} src={avatarUrl} size="lg" />
         </div>
@@ -134,10 +195,13 @@ export function VideoCallBar({
   const [remoteStreams, setRemoteStreams] = useState<RemoteStreamEntry[]>([]);
   const [speakingIds, setSpeakingIds] = useState<Set<string>>(new Set());
 
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
+
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
-  const localVideoElRef = useRef<MediaStream | null>(null);
+  const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const audioCtxRef = useRef<AudioContext | null>(null);
 
   const attachAudioMonitor = useCallback((id: string, stream: MediaStream) => {
@@ -196,18 +260,30 @@ export function VideoCallBar({
       };
 
       pc.ontrack = (e) => {
-        const [stream] = e.streams;
-        if (!stream) return;
+        let stream = e.streams?.[0] || remoteStreamsRef.current.get(peerSocketId);
+        if (!stream) {
+          stream = new MediaStream();
+        }
+        if (!stream.getTracks().some((t) => t.id === e.track.id)) {
+          stream.addTrack(e.track);
+        }
+        remoteStreamsRef.current.set(peerSocketId, stream);
+        const capturedStream = stream;
         setRemoteStreams((prev) => {
+          const existingEntry = prev.find((item) => item.socketId === peerSocketId);
+          const nextVersion = (existingEntry?.version || 0) + 1;
           const filtered = prev.filter((item) => item.socketId !== peerSocketId);
-          return [...filtered, { socketId: peerSocketId, stream }];
+          return [...filtered, { socketId: peerSocketId, stream: capturedStream, version: nextVersion }];
         });
-        attachAudioMonitor(peerSocketId, stream);
+        if (e.track.kind === 'audio') {
+          attachAudioMonitor(peerSocketId, capturedStream);
+        }
       };
 
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
           peersRef.current.delete(peerSocketId);
+          remoteStreamsRef.current.delete(peerSocketId);
           setRemoteStreams((prev) => prev.filter((item) => item.socketId !== peerSocketId));
         }
       };
@@ -231,12 +307,14 @@ export function VideoCallBar({
   const cleanupCall = useCallback(() => {
     for (const pc of peersRef.current.values()) pc.close();
     peersRef.current.clear();
+    remoteStreamsRef.current.clear();
     setRemoteStreams([]);
     screenTrackRef.current?.stop();
     screenTrackRef.current = null;
+    setScreenStream(null);
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
-    localVideoElRef.current = null;
+    setLocalStream(null);
     setScreenSharing(false);
     setInCall(false);
   }, []);
@@ -251,8 +329,10 @@ export function VideoCallBar({
     };
 
     const onPeerJoined = ({ socketId }: { socketId: string }) => {
-      if (!inCall) return;
-      createPeerConnection(socketId, false);
+      if (!localStreamRef.current) return;
+      if (!peersRef.current.has(socketId)) {
+        createPeerConnection(socketId, false);
+      }
     };
 
     const onPeerLeft = ({ socketId }: { socketId: string }) => {
@@ -261,12 +341,13 @@ export function VideoCallBar({
         pc.close();
         peersRef.current.delete(socketId);
       }
+      remoteStreamsRef.current.delete(socketId);
       setRemoteStreams((prev) => prev.filter((item) => item.socketId !== socketId));
     };
 
     const onOffer = async ({ fromSocketId, sdp }: { fromSocketId: string; sdp: RTCSessionDescriptionInit }) => {
-      if (!inCall) return;
-      const pc = createPeerConnection(fromSocketId, false);
+      if (!localStreamRef.current) return;
+      const pc = peersRef.current.get(fromSocketId) || createPeerConnection(fromSocketId, false);
       if (!pc) return;
       try {
         await pc.setRemoteDescription(new RTCSessionDescription(sdp));
@@ -355,7 +436,7 @@ export function VideoCallBar({
     }
 
     localStreamRef.current = stream;
-    localVideoElRef.current = stream;
+    setLocalStream(stream);
     attachAudioMonitor('local', stream);
     setMicOn(gotMic);
     setCamOn(gotCam);
@@ -394,10 +475,24 @@ export function VideoCallBar({
     if (screenSharing) {
       screenTrackRef.current?.stop();
       screenTrackRef.current = null;
+      setScreenStream(null);
       const camTrack = localStreamRef.current?.getVideoTracks()[0];
-      for (const pc of peersRef.current.values()) {
+      for (const [peerSocketId, pc] of peersRef.current.entries()) {
         const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-        if (sender && camTrack) await sender.replaceTrack(camTrack);
+        if (sender && camTrack) {
+          await sender.replaceTrack(camTrack);
+        } else if (sender) {
+          await sender.replaceTrack(null);
+        }
+        if (socket) {
+          const offer = await pc.createOffer().catch(() => null);
+          if (offer) {
+            await pc.setLocalDescription(offer);
+            if (pc.localDescription) {
+              socket.emit('webrtc:offer', { toSocketId: peerSocketId, sdp: pc.localDescription });
+            }
+          }
+        }
       }
       setScreenSharing(false);
       socket?.emit('call:media-state', { roomId, micOn, camOn, screenSharing: false });
@@ -408,12 +503,27 @@ export function VideoCallBar({
       const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
       const track = displayStream.getVideoTracks()[0];
       screenTrackRef.current = track;
-      for (const pc of peersRef.current.values()) {
+      setScreenStream(displayStream);
+      for (const [peerSocketId, pc] of peersRef.current.entries()) {
         const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-        if (sender) await sender.replaceTrack(track);
+        if (sender) {
+          await sender.replaceTrack(track);
+        } else {
+          pc.addTrack(track, displayStream);
+          if (socket) {
+            const offer = await pc.createOffer().catch(() => null);
+            if (offer) {
+              await pc.setLocalDescription(offer);
+              if (pc.localDescription) {
+                socket.emit('webrtc:offer', { toSocketId: peerSocketId, sdp: pc.localDescription });
+              }
+            }
+          }
+        }
       }
       track.onended = () => {
         screenTrackRef.current = null;
+        setScreenStream(null);
         setScreenSharing(false);
         socket?.emit('call:media-state', { roomId, micOn, camOn, screenSharing: false });
       };
@@ -540,10 +650,12 @@ export function VideoCallBar({
         <div className="px-4 pb-4 flex items-center gap-3 overflow-x-auto">
           {inCall && (
             <StreamTile
-              stream={localVideoElRef.current}
+              stream={screenSharing && screenStream ? screenStream : localStream}
+              streamVersion={screenSharing ? 1 : 0}
               name={myUsername}
               avatarUrl={myAvatar}
               isLocal
+              mirror={!screenSharing}
               micOn={micOn}
               camOn={camOn || screenSharing}
               isSpeaking={speakingIds.has('local') && micOn}
@@ -556,6 +668,7 @@ export function VideoCallBar({
               <StreamTile
                 key={peer.socketId || peer.userId}
                 stream={match?.stream || null}
+                streamVersion={match?.version}
                 name={peer.username}
                 avatarUrl={peer.avatarUrl}
                 micOn={peer.micOn}

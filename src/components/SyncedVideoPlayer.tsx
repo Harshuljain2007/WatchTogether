@@ -16,7 +16,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { CURATED_VIDEOS } from '../lib/catalog';
+import { CURATED_VIDEOS, resolveWorkingVideoUrl } from '../lib/catalog';
 import { formatTime, isSafeHttpUrl } from '../lib/validation';
 import { FloatingReaction, PlaybackState } from '../types/watchtogether';
 
@@ -72,8 +72,16 @@ export function SyncedVideoPlayer({
   const [urlError, setUrlError] = useState('');
   const [subtitleUrl, setSubtitleUrl] = useState<string | null>(null);
   const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
+  const [noVideoTrack, setNoVideoTrack] = useState(false);
 
-  const effectiveSrc = playback.isLocalFile ? localFileUrl || '' : playback.videoUrl;
+  const effectiveSrc = playback.isLocalFile
+    ? localFileUrl || ''
+    : resolveWorkingVideoUrl(playback.videoId, playback.videoUrl);
+
+  useEffect(() => {
+    setNoVideoTrack(false);
+    setMediaError(null);
+  }, [effectiveSrc]);
 
   // Apply authoritative server playback state to <video>
   useEffect(() => {
@@ -245,7 +253,8 @@ export function SyncedVideoPlayer({
             ref={videoRef}
             src={effectiveSrc}
             playsInline
-            crossOrigin={playback.isLocalFile ? undefined : 'anonymous'}
+            preload="metadata"
+            crossOrigin={!playback.isLocalFile && Boolean(subtitleUrl) ? 'anonymous' : undefined}
             onClick={handleTogglePlay}
             onLoadedMetadata={(e) => {
               const v = e.currentTarget;
@@ -261,10 +270,22 @@ export function SyncedVideoPlayer({
               }
               v.playbackRate = playback.playbackRate;
             }}
+            onLoadedData={(e) => {
+              const v = e.currentTarget;
+              setNoVideoTrack(v.videoWidth === 0 || v.videoHeight === 0);
+            }}
+            onPlaying={(e) => {
+              const v = e.currentTarget;
+              window.setTimeout(() => {
+                if (videoRef.current === v && v.readyState >= 2) {
+                  setNoVideoTrack(v.videoWidth === 0 || v.videoHeight === 0);
+                }
+              }, 600);
+            }}
             onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
             onError={() => {
               setMediaError(
-                'Unable to load this video source. Verify the URL supports direct browser playback (MP4/WebM) and CORS, or switch to another video.'
+                'Unable to load this video source. Verify the URL supports direct browser playback (H.264 MP4 / WebM), or switch to another video.'
               );
             }}
             className="w-full h-full object-contain cursor-pointer bg-black"
@@ -307,6 +328,29 @@ export function SyncedVideoPlayer({
             </div>
           ))}
         </div>
+
+        {/* Audio-only / Unsupported Video Codec Warning */}
+        {noVideoTrack && !mediaError && effectiveSrc && (
+          <div className="pointer-events-auto absolute inset-x-4 top-4 rounded-xl bg-black/85 border border-amber-500/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-left">
+              <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="text-xs font-semibold text-amber-200">
+                  Audio is playing, but no video picture was decoded
+                </p>
+                <p className="text-[11px] text-zinc-300 mt-0.5 leading-relaxed">
+                  Your browser cannot decode this video codec (common with MKV, HEVC/H.265, or x265 MP4 files). Use an H.264 MP4 or WebM video, or use Screen Share inside the call bar.
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => setShowPicker(true)}
+              className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shrink-0"
+            >
+              Switch video
+            </button>
+          </div>
+        )}
 
         {/* Autoplay blocked overlay */}
         {autoplayBlocked && effectiveSrc && !mediaError && (
