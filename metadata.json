@@ -1,0 +1,6 @@
+{
+  "name": "WatchTogether",
+  "description": "Real-time social movie watching platform with synchronized video playback, live WebRTC voice and video calls, private rooms, and group chat.",
+  "requestFramePermissions": ["camera", "microphone", "display-capture"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

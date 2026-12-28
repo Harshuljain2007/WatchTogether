@@ -1,0 +1,400 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default-deny all unspecified access
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function isOwner(uid) { return isSignedIn() && request.auth.uid == uid; }
+    function isStr(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function isSafeUrl(v, max) {
+      return v is string && v.size() <= max && (v.size() == 0 || v.matches('^https?://.*'));
+    }
+
+    // --- Entity Validation Blueprints (exact match to firebase-blueprint.json) ---
+    function isValidUserPrivate(d) {
+      return d.keys().hasAll(['uid', 'email', 'username', 'avatarUrl', 'bio', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'username', 'avatarUrl', 'bio', 'createdAt', 'updatedAt'])
+        && isValidId(d.uid)
+        && d.uid == request.auth.uid
+        && isStr(d.email, 3, 254)
+        && isStr(d.username, 1, 50)
+        && isSafeUrl(d.avatarUrl, 500)
+        && isStr(d.bio, 0, 240)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidPublicProfile(d) {
+      return d.keys().hasAll(['uid', 'username', 'usernameLower', 'avatarUrl', 'bio', 'isPublic', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'username', 'usernameLower', 'avatarUrl', 'bio', 'isPublic', 'updatedAt'])
+        && isValidId(d.uid)
+        && d.uid == request.auth.uid
+        && isStr(d.username, 1, 50)
+        && isStr(d.usernameLower, 1, 50)
+        && isSafeUrl(d.avatarUrl, 500)
+        && isStr(d.bio, 0, 240)
+        && d.isPublic is bool
+        && d.isPublic == true
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidRecentRoom(d) {
+      return d.keys().hasAll(['roomId', 'roomName', 'hostId', 'hostName', 'videoTitle', 'role', 'lastJoinedAt'])
+        && d.keys().hasOnly(['roomId', 'roomName', 'hostId', 'hostName', 'videoTitle', 'role', 'lastJoinedAt'])
+        && isValidId(d.roomId)
+        && isStr(d.roomName, 1, 100)
+        && isValidId(d.hostId)
+        && isStr(d.hostName, 1, 50)
+        && isStr(d.videoTitle, 0, 120)
+        && d.role in ['host', 'co-host', 'participant']
+        && d.lastJoinedAt is timestamp;
+    }
+
+    function isValidRoom(d) {
+      return d.keys().hasAll([
+          'roomId', 'roomName', 'hostId', 'hostName', 'roomStatus',
+          'isPasswordProtected', 'inviteCode', 'maxParticipants',
+          'allowParticipantControls', 'allowChat', 'allowCamera', 'allowMic',
+          'currentVideoId', 'currentVideoTitle', 'currentVideoUrl',
+          'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'roomId', 'roomName', 'hostId', 'hostName', 'roomStatus',
+          'isPasswordProtected', 'inviteCode', 'maxParticipants',
+          'allowParticipantControls', 'allowChat', 'allowCamera', 'allowMic',
+          'currentVideoId', 'currentVideoTitle', 'currentVideoUrl',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(d.roomId)
+        && isStr(d.roomName, 1, 100)
+        && isValidId(d.hostId)
+        && isStr(d.hostName, 1, 50)
+        && d.roomStatus in ['active', 'closed']
+        && d.isPasswordProtected is bool
+        && isStr(d.inviteCode, 4, 32)
+        && d.inviteCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && d.maxParticipants is int
+        && d.maxParticipants >= 2
+        && d.maxParticipants <= 50
+        && d.allowParticipantControls is bool
+        && d.allowChat is bool
+        && d.allowCamera is bool
+        && d.allowMic is bool
+        && isStr(d.currentVideoId, 0, 64)
+        && isStr(d.currentVideoTitle, 0, 120)
+        && isSafeUrl(d.currentVideoUrl, 500)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidParticipant(d) {
+      return d.keys().hasAll(['roomId', 'userId', 'username', 'avatarUrl', 'role', 'joinedAt', 'updatedAt'])
+        && d.keys().hasOnly(['roomId', 'userId', 'username', 'avatarUrl', 'role', 'joinedAt', 'updatedAt'])
+        && isValidId(d.roomId)
+        && isValidId(d.userId)
+        && isStr(d.username, 1, 50)
+        && isSafeUrl(d.avatarUrl, 500)
+        && d.role in ['host', 'co-host', 'participant']
+        && d.joinedAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidMessage(d) {
+      return d.keys().hasAll(['id', 'roomId', 'senderId', 'senderName', 'senderAvatar', 'content', 'createdAt'])
+        && d.keys().hasOnly(['id', 'roomId', 'senderId', 'senderName', 'senderAvatar', 'content', 'createdAt'])
+        && isValidId(d.id)
+        && isValidId(d.roomId)
+        && isValidId(d.senderId)
+        && d.senderId == request.auth.uid
+        && isStr(d.senderName, 1, 50)
+        && isSafeUrl(d.senderAvatar, 500)
+        && isStr(d.content, 1, 1000)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidFriendship(d) {
+      return d.keys().hasAll([
+          'id', 'requesterId', 'receiverId', 'requesterName', 'receiverName',
+          'requesterAvatar', 'receiverAvatar', 'participants', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'id', 'requesterId', 'receiverId', 'requesterName', 'receiverName',
+          'requesterAvatar', 'receiverAvatar', 'participants', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(d.id)
+        && isValidId(d.requesterId)
+        && isValidId(d.receiverId)
+        && d.requesterId != d.receiverId
+        && isStr(d.requesterName, 1, 50)
+        && isStr(d.receiverName, 1, 50)
+        && isSafeUrl(d.requesterAvatar, 500)
+        && isSafeUrl(d.receiverAvatar, 500)
+        && d.participants is list
+        && d.participants.size() == 2
+        && d.participants[0] is string
+        && d.participants[1] is string
+        && d.requesterId in d.participants
+        && d.receiverId in d.participants
+        && d.status in ['pending', 'accepted', 'rejected']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidRoomInvite(d) {
+      return d.keys().hasAll([
+          'id', 'roomId', 'roomName', 'inviteCode', 'senderId',
+          'senderName', 'receiverId', 'status', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'id', 'roomId', 'roomName', 'inviteCode', 'senderId',
+          'senderName', 'receiverId', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(d.id)
+        && isValidId(d.roomId)
+        && isStr(d.roomName, 1, 100)
+        && isStr(d.inviteCode, 4, 32)
+        && d.inviteCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidId(d.senderId)
+        && isStr(d.senderName, 1, 50)
+        && isValidId(d.receiverId)
+        && d.senderId != d.receiverId
+        && d.status in ['pending', 'accepted', 'dismissed']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    // --- Relational Lookup Helpers ---
+    function roomPath(roomId) {
+      return /databases/$(database)/documents/rooms/$(roomId);
+    }
+    function participantPath(roomId, uid) {
+      return /databases/$(database)/documents/rooms/$(roomId)/participants/$(uid);
+    }
+    function isRoomHost(roomId) {
+      return isSignedIn() && exists(roomPath(roomId)) && get(roomPath(roomId)).data.hostId == request.auth.uid;
+    }
+    function isRoomMember(roomId) {
+      return isSignedIn() && (
+        exists(participantPath(roomId, request.auth.uid))
+        || (exists(roomPath(roomId)) && get(roomPath(roomId)).data.hostId == request.auth.uid)
+      );
+    }
+    function isRoomCoHost(roomId) {
+      return isSignedIn()
+        && exists(participantPath(roomId, request.auth.uid))
+        && get(participantPath(roomId, request.auth.uid)).data.role == 'co-host';
+    }
+
+    // --- /users/{uid} (Private PII - Owner Only) ---
+    match /users/{uid} {
+      allow get: if isOwner(uid) && isValidId(uid);
+      allow list: if false;
+      allow create: if isVerified() && isOwner(uid) && isValidId(uid)
+        && isValidUserPrivate(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isOwner(uid) && isValidId(uid)
+        && isValidUserPrivate(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'avatarUrl', 'bio', 'updatedAt']);
+      allow delete: if false;
+
+      // --- /users/{uid}/recentRooms/{roomId} ---
+      match /recentRooms/{roomId} {
+        allow get: if isOwner(uid) && isValidId(uid) && isValidId(roomId);
+        allow list: if isOwner(uid) && resource.data.roomId is string;
+        allow create: if isVerified() && isOwner(uid) && isValidId(uid) && isValidId(roomId)
+          && isValidRecentRoom(incoming())
+          && incoming().roomId == roomId
+          && incoming().lastJoinedAt == request.time;
+        allow update: if isVerified() && isOwner(uid) && isValidId(uid) && isValidId(roomId)
+          && isValidRecentRoom(incoming())
+          && incoming().roomId == existing().roomId
+          && incoming().lastJoinedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['roomName', 'hostName', 'videoTitle', 'role', 'lastJoinedAt']);
+        allow delete: if isOwner(uid) && isValidId(uid) && isValidId(roomId);
+      }
+    }
+
+    // --- /publicProfiles/{uid} (Public Discovery - NO PII) ---
+    match /publicProfiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if isSignedIn() && resource.data.isPublic == true;
+      allow create: if isVerified() && isOwner(uid) && isValidId(uid)
+        && isValidPublicProfile(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isOwner(uid) && isValidId(uid)
+        && isValidPublicProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'usernameLower', 'avatarUrl', 'bio', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // --- /rooms/{roomId} ---
+    match /rooms/{roomId} {
+      allow get: if isSignedIn() && isValidId(roomId);
+      allow list: if isSignedIn() && resource.data.hostId == request.auth.uid;
+      allow create: if isVerified() && isValidId(roomId)
+        && isValidRoom(incoming())
+        && incoming().roomId == roomId
+        && incoming().hostId == request.auth.uid
+        && incoming().roomStatus == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(roomId)
+        && isValidRoom(incoming())
+        && existing().roomStatus == 'active'
+        && incoming().roomId == existing().roomId
+        && incoming().hostId == existing().hostId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Host updates room settings, media, or closes room
+          (existing().hostId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'roomName', 'roomStatus', 'isPasswordProtected', 'maxParticipants',
+              'allowParticipantControls', 'allowChat', 'allowCamera', 'allowMic',
+              'currentVideoId', 'currentVideoTitle', 'currentVideoUrl', 'updatedAt'
+            ]))
+          ||
+          // Action 2: Co-host or permitted participant changes currently selected video
+          ((isRoomCoHost(roomId) || (existing().allowParticipantControls == true && isRoomMember(roomId)))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'currentVideoId', 'currentVideoTitle', 'currentVideoUrl', 'updatedAt'
+            ]))
+        );
+      allow delete: if isVerified() && isValidId(roomId) && existing().hostId == request.auth.uid;
+
+      // --- /rooms/{roomId}/participants/{uid} ---
+      match /participants/{uid} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(uid) && exists(roomPath(roomId));
+        allow list: if isSignedIn() && resource.data.roomId == roomId && exists(roomPath(roomId));
+        allow create: if isVerified() && isValidId(roomId) && isValidId(uid)
+          && isValidParticipant(incoming())
+          && incoming().roomId == roomId
+          && incoming().userId == uid
+          && uid == request.auth.uid
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(roomPath(roomId))
+          && get(roomPath(roomId)).data.roomStatus == 'active'
+          && (
+            (incoming().role == 'host' && get(roomPath(roomId)).data.hostId == request.auth.uid)
+            || incoming().role == 'participant'
+          );
+        allow update: if isVerified() && isValidId(roomId) && isValidId(uid)
+          && isValidParticipant(incoming())
+          && incoming().roomId == existing().roomId
+          && incoming().userId == existing().userId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && exists(roomPath(roomId))
+          && get(roomPath(roomId)).data.roomStatus == 'active'
+          && (
+            // Action 1: Participant updates own display name / avatar
+            (uid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'avatarUrl', 'updatedAt']))
+            ||
+            // Action 2: Host promotes or demotes co-host/participant
+            (isRoomHost(roomId)
+              && uid != request.auth.uid
+              && incoming().role in ['co-host', 'participant']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(roomId) && isValidId(uid)
+          && (uid == request.auth.uid || isRoomHost(roomId));
+      }
+
+      // --- /rooms/{roomId}/messages/{messageId} ---
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(messageId) && isRoomMember(roomId);
+        allow list: if isSignedIn() && resource.data.roomId == roomId && isRoomMember(roomId);
+        allow create: if isVerified() && isValidId(roomId) && isValidId(messageId)
+          && isValidMessage(incoming())
+          && incoming().id == messageId
+          && incoming().roomId == roomId
+          && incoming().createdAt == request.time
+          && exists(roomPath(roomId))
+          && get(roomPath(roomId)).data.roomStatus == 'active'
+          && get(roomPath(roomId)).data.allowChat == true
+          && isRoomMember(roomId);
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(roomId) && isValidId(messageId)
+          && (existing().senderId == request.auth.uid || isRoomHost(roomId));
+      }
+    }
+
+    // --- /friendships/{pairId} ---
+    match /friendships/{pairId} {
+      allow get: if isSignedIn() && isValidId(pairId) && request.auth.uid in existing().participants;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participants;
+      allow create: if isVerified() && isValidId(pairId)
+        && isValidFriendship(incoming())
+        && incoming().id == pairId
+        && incoming().requesterId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(pairId)
+        && isValidFriendship(incoming())
+        && incoming().id == existing().id
+        && incoming().requesterId == existing().requesterId
+        && incoming().receiverId == existing().receiverId
+        && incoming().participants == existing().participants
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'pending'
+        && existing().receiverId == request.auth.uid
+        && incoming().status in ['accepted', 'rejected']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(pairId)
+        && request.auth.uid in existing().participants;
+    }
+
+    // --- /roomInvites/{inviteId} ---
+    match /roomInvites/{inviteId} {
+      allow get: if isSignedIn() && isValidId(inviteId)
+        && (existing().senderId == request.auth.uid || existing().receiverId == request.auth.uid);
+      allow list: if isSignedIn()
+        && (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid);
+      allow create: if isVerified() && isValidId(inviteId)
+        && isValidRoomInvite(incoming())
+        && incoming().id == inviteId
+        && incoming().senderId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(roomPath(incoming().roomId))
+        && isRoomMember(incoming().roomId);
+      allow update: if isVerified() && isValidId(inviteId)
+        && isValidRoomInvite(incoming())
+        && incoming().id == existing().id
+        && incoming().roomId == existing().roomId
+        && incoming().senderId == existing().senderId
+        && incoming().receiverId == existing().receiverId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().receiverId == request.auth.uid
+        && existing().status == 'pending'
+        && incoming().status in ['accepted', 'dismissed']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(inviteId)
+        && (existing().senderId == request.auth.uid || existing().receiverId == request.auth.uid);
+    }
+  }
+}
